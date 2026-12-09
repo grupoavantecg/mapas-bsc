@@ -679,6 +679,14 @@ function avanceEnCurso(kpi, periodKey){
   return (v === null || isNaN(v)) ? null : {valor:v, meses:meses, valores:acc};
 }
 /* [EBG 2026-12-09 · aprobado LECG] Fecha de corte del dato automático en curso (el flujo corre el lunes; datos hasta el domingo). */
+/* [EBG 2026-12-09] Fracción del periodo cubierta por el dato automático: días hasta la fecha de corte / días del periodo. */
+function fraccionCorte(kpi, periodKey){
+  var r = cap(periodKey, kpi.id); if (!r || r.registro !== 'automatico' || !r.timestamp) return null;
+  var d = new Date(new Date(r.timestamp).getTime() - 6*3600000 - 86400000);
+  var c = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()), i = inicioPeriodo(periodKey), f = finPeriodo(periodKey);
+  var tot = (f - i)/86400000 + 1, dias = (Math.min(c, f) - i)/86400000 + 1;
+  return Math.max(0, Math.min(1, dias/tot));
+}
 function corteTxt(kpi, periodKey){
   var r = cap(periodKey, kpi.id); if (!r || r.registro !== 'automatico' || !r.timestamp) return '';
   var d = new Date(new Date(r.timestamp).getTime() - 6*3600000 - 86400000);
@@ -909,7 +917,8 @@ function renderKpiCard(kpi, full){
   var prev = periodo ? valOpe(kpi, er, navKey(periodo, -1)) : null;
   var cursoChip = '';
   if (periodo && enCurso(periodo)){
-    var fr = Math.round(fraccionTranscurrida(periodo)*100);
+    var frC = fraccionCorte(kpi, periodo); /* [EBG 2026-12-09] KPI automático: avance por días hasta la fecha de corte del dato */
+    var fr = Math.round((frC != null ? frC : fraccionTranscurrida(periodo))*100);
     var metaTxt = (metaEf != null && metaEf !== metaVigente(kpi, periodo)) ? ' · meta a la fecha ' + fmtVal(kpi, metaEf) : '';
     cursoChip = '<span style="background:#fff7e6;color:#a16207;font-size:10px;font-weight:700;padding:3px 8px;border-radius:12px;" title="Periodo en curso: transcurrido '+fr+'%'+(metaTxt?'; el sem\u00e1foro y la brecha comparan contra la meta prorrateada a la fecha':'')+'">\u23f3 En curso '+fr+'%'+metaTxt+'</span>';
   }
