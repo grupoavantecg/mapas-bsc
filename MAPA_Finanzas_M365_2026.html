@@ -258,7 +258,7 @@ const CONFIG = { proceso:'Finanzas', procesoCode:'finanzas', eje:'Finanzas',
 
 /* KPIs Matriz de Trazabilidad v010 · metas desde Config_KPI (null en código público) */
 const KPIS = [
-{id:'variacion_presupuestal', matriz:'FIN-001', nombre:'Variación Presupuestal', nivel:'estrategico', cadencia:'trimestral',
+{id:'variacion_presupuestal', matriz:'FIN-001', nombre:'Variación Presupuestal', nivel:'estrategico', cadencia:'trimestral', avanceDe:'efectividad_presupuestal' /* [EBG 2026-12-09] avance del trimestre en curso con meses cerrados de FIN-002 */,
  formula:'Monto ejercido / Monto presupuestado', respDato:'Dirección General', meta:null, unidad:'%', activo:true,
  campos:[{id:'monto_ejercido', label:'Monto ejercido del trimestre', u:'moneda'},{id:'monto_presupuestado', label:'Monto presupuestado del trimestre', u:'moneda'}],
  calcular:function(v){return v.monto_presupuestado > 0 ? (v.monto_ejercido / v.monto_presupuestado * 100) : null;},
@@ -659,7 +659,35 @@ function valorKpiEnPeriodo(kpi, periodKey, seen){
     return d0 ? kpi.calcular(d0.valores) : null;
   }
   var d = cap(periodKey, kpi.id);
+  if (!d && kpi.avanceDe){ var av = avanceEnCurso(kpi, periodKey); return av ? av.valor : null; }
   return d ? kpi.calcular(d.valores) : null;
+}
+/* [EBG 2026-12-09] Avance del periodo EN CURSO para KPI ratio sin captura (p. ej. FIN-001 Q4):
+   suma los montos de los meses YA CERRADOS de la fuente mensual (kpi.avanceDe) y aplica la fórmula del KPI.
+   No escribe en Capturas KPI; al cerrar el periodo manda el valor del flujo. */
+function avanceEnCurso(kpi, periodKey){
+  if (!kpi.avanceDe || !periodKey || !enCurso(periodKey) || cap(periodKey, kpi.id)) return null;
+  var acc = {}, meses = [], hoy = diaHoyUTC();
+  subPeriodos(kpi.cadencia, 'mensual', periodKey).forEach(function(mk){
+    if (enCurso(mk) || inicioPeriodo(mk) > hoy) return;
+    var r = cap(mk, kpi.avanceDe); if (!r || !r.valores) return;
+    kpi.campos.forEach(function(c){ var x = +r.valores[c.id]; if (!isNaN(x)) acc[c.id] = (acc[c.id]||0) + x; });
+    meses.push(mk);
+  });
+  if (!meses.length) return null;
+  var v = kpi.calcular(acc);
+  return (v === null || isNaN(v)) ? null : {valor:v, meses:meses, valores:acc};
+}
+/* [EBG 2026-12-09 · aprobado LECG] Fecha de corte del dato automático en curso (el flujo corre el lunes; datos hasta el domingo). */
+function corteTxt(kpi, periodKey){
+  var r = cap(periodKey, kpi.id); if (!r || r.registro !== 'automatico' || !r.timestamp) return '';
+  var d = new Date(new Date(r.timestamp).getTime() - 6*3600000 - 86400000);
+  return ' \u00b7 datos al ' + d.getUTCDate() + ' ' + new Date(Date.UTC(2026, d.getUTCMonth(), 15)).toLocaleDateString('es-MX',{month:'short', timeZone:'UTC'}).replace('.','');
+}
+function avanceTxt(kpi, periodKey){
+  var av = avanceEnCurso(kpi, periodKey); if (!av) return '';
+  var f = function(mk){ return new Date(+mk.slice(0,4), +mk.slice(5,7)-1, 15).toLocaleDateString('es-MX',{month:'short'}).replace('.',''); };
+  return av.meses.length === 1 ? f(av.meses[0]) : (f(av.meses[0]) + '\u2013' + f(av.meses[av.meses.length-1]));
 }
 function candidatePeriods(cad){
   var out = [], hoy = new Date();
@@ -685,6 +713,8 @@ function ultimoValor(kpi){
       } }
     return {valor:null, periodo:null, tardia:false, derivado:true};
   }
+  if (kpi.avanceDe){ var pq = navKey(periodoCerrado(kpi.cadencia), 1), avq = avanceEnCurso(kpi, pq);
+    if (avq) return {valor:avq.valor, periodo:pq, tardia:false, derivado:false}; }
   var periodos = periodosConDatos().sort().reverse();
   for (var m=0;m<periodos.length;m++){ var p = periodos[m];
     if (state.data[p][kpi.id]){ var r = state.data[p][kpi.id]; var val = kpi.calcular(r.valores);
@@ -891,7 +921,7 @@ function renderKpiCard(kpi, full){
     var cov = coberturaResuelta(kpi, er, periodoCerrado('mensual'));
     if (cov.parcial) parcialChip = '<span class="parcial-chip" title="Con captura semanal en '+cov.con+' de '+cov.total+' semanas del mes de referencia">◐ Actividad parcial '+cov.con+'/'+cov.total+'</span>';
   }
-  var marca = (periodo && enCurso(periodo)) ? '⏳ En curso' : (derivadoMarca ? '⚙ Se calcula' : (periodo ? '✓ Capturado' : ''));
+  var marca = (periodo && enCurso(periodo)) ? ('⏳ En curso' + corteTxt(kpi, periodo) + (avanceTxt(kpi, periodo) ? ' · avance con meses cerrados ' + avanceTxt(kpi, periodo) : '')) : (derivadoMarca ? '⚙ Se calcula' : (periodo ? '✓ Capturado' : ''));
   var laneInfo = periodo ? (labelPeriodo(periodo)+' · '+marca) : (er ? 'Sin captura semanal por ruta aún' : 'sin datos');
   if (esCruzado(kpi)){
     var falta = periodo ? [] : fuentesFaltantes(kpi, periodoCerrado(kpi.cadencia));
@@ -1070,6 +1100,9 @@ function renderTrendChart(kpi){
         var key = d.getFullYear()+'-'+pad2(d.getMonth()+1);
         serie.push({label:d.toLocaleDateString('es-MX',{month:'short'}).slice(0,3), value:valorKpiEnPeriodo(kpi, key), key:key});
       }
+      /* [EBG 2026-12-09 · aprobado LECG] mes en curso al final si ya tiene valor (corte semanal del flujo) */
+      var dC = new Date(hoy.getFullYear(), hoy.getMonth(), 15), kC = dC.getFullYear()+'-'+pad2(dC.getMonth()+1), vC = valorKpiEnPeriodo(kpi, kC);
+      if (vC !== null){ serie.shift(); serie.push({label:dC.toLocaleDateString('es-MX',{month:'short'}).slice(0,3), value:vC, key:kC}); }
     }
   }
   if (!serie.some(function(s){return s.value !== null;})){
